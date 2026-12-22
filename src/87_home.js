@@ -1,22 +1,38 @@
-// ===== Real places: fetches open map tiles and elevation for a spot, then swaps the whole world over =====
+// ===== The player's own town: finds them, fetches open map tiles and elevation, then swaps the whole world over =====
 const BASE = JSON.parse(JSON.stringify({ PLACES, MISSIONS, RUSH }));
-const SPAWN = { title: [900, 160, 1900, -.42], free: [620, 170, 2050, -.33], endless: [620, 150, 1950, -.33] };
+const SPAWN = { title: [-950, 120, -3510, .30], free: [-747, 95, -3892, .494], endless: [-747, 95, -3892, .494] };
 const BASESPAWN = JSON.parse(JSON.stringify(SPAWN));
-const Home = {
-  busy: false, cur: null, abort: null,
-  // the browser's own location, rounded to about half a kilometre before anything is requested or saved
-  locate() {
-    if (this.busy) return; if (this.preview()) return this.say(this.offline()); if (!navigator.geolocation) return this.say('This browser cannot share your location. Type a town instead.'); this.say('Waiting for your location'); const t = setTimeout(() => this.say('Still waiting. Check for a location prompt, or type a town instead.'), 9000);
-    navigator.geolocation.getCurrentPosition(p => { clearTimeout(t); this.go(p.coords.latitude, p.coords.longitude, ''); }, e => { clearTimeout(t); this.say(e && e.code === 1 ? 'Location is off or blocked on this page. Turn it on for this site, or type a town instead.' : 'Could not find your location. Type a town instead.'); }, { maximumAge: 6e5, timeout: 15000 });
-  },
-  say(m) { $('#homesay').textContent = m || ''; },
-  async find(q) {
-    q = (q || '').trim(); if (q.length < 2) return this.say('Type a town, city or ZIP code.'); this.say('Looking'); const l = $('#homelist'); l.textContent = ''; const parts = q.split(',').map(s => s.trim()).filter(Boolean);
-    try { const get = async n => { const r = await fetch('https://geocoding-api.open-meteo.com/v1/search?count=6&language=en&name=' + encodeURIComponent(n)); if (!r.ok) throw new Error('search'); return (await r.json()).results || []; }; let j = await get(parts[0]); if (parts[1]) { const k = parts[1].toLowerCase(), f = j.filter(a => [a.admin1, a.country, a.country_code].some(s => s && s.toLowerCase().startsWith(k))); if (f.length) j = f; }
-      if (!j.length) return this.say('No town by that name. Try a bigger one nearby.'); this.say(''); for (const a of j) { const b = document.createElement('button'), n = document.createElement('b'), s = document.createElement('span'); b.type = 'button'; n.textContent = a.name; s.textContent = [a.admin1, a.country].filter(Boolean).join(', '); b.append(n, s); b.onclick = () => { SFX.click(); this.go(a.latitude, a.longitude, a.name); }; l.append(b); } } catch (e) { this.say(this.offline()); }
-  },
+const Home = { // location first, every time the game opens. Without it, tonight starts at the North Pole
+  st: 'idle', why: '', p: 0, msg: '', name: '', key: '', town: null, base: null, flown: false, then: null, ta: 0, ready: false,
+  set(st, why) { this.st = st; this.why = why || ''; UI.townTile(); },
   preview: () => /claude|usercontent/.test(location.hostname) || /^(about|blob|data):/.test(location.protocol),
-  offline: () => Home.preview() ? 'This preview cannot load maps. They work once the game is on your own site.' : 'Could not reach the map service. Check your connection and try again.',
+  auto() { delete SV.home; if (this.preview()) return this.set('off', 'preview'); this.locate(); },
+  locate(tap) { // one precise try, then one easier try if the first could not find the player
+    if (this.st === 'asking' || this.st === 'loading') return; const g = navigator.geolocation; if (!g) return this.set('off', 'none'); this.set('asking'); const ok = p => this.load(p.coords.latitude, p.coords.longitude), no = e => { this.set('off', e && e.code === 1 ? 'blocked' : 'lost'); if (tap) this.explain(); };
+    g.getCurrentPosition(ok, e => { if (e && e.code === 1) return no(e); g.getCurrentPosition(ok, no, { enableHighAccuracy: false, maximumAge: 6e5, timeout: 12000 }); }, { enableHighAccuracy: true, maximumAge: 6e4, timeout: 9000 });
+  },
+  explain() { UI.note(this.st === 'ready' ? 'Your house is on tonight\u2019s list. Your exact spot stays on this device.' : this.why === 'preview' ? 'Your town works on the live site. This preview cannot use location.' : this.why === 'blocked' ? 'Location is blocked for this site. Allow it in your browser settings, then reload.' : this.why === 'lost' ? 'Could not find you. Try again outside or on Wi-Fi.' : this.why === 'net' ? 'Could not reach the map service. Check your connection and try again.' : 'This browser cannot share your location.'); },
+  tap() { if (this.st === 'ready' || this.why === 'preview' || this.why === 'none') return this.explain(); if (this.st === 'off') this.locate(true); },
+  async load(la, lo) { // everything sent out uses a spot rounded to about a third of a mile; the exact one is only used here, to find the house
+    this.set('loading'); this.p = .02; this.msg = 'Finding your town'; this.abort = new AbortController(); const lat = clamp(Math.round(la * 200) / 200, -80, 80), lon = Math.round(lo * 200) / 200, a = tileAt(lat, lon, 14), b = tileAt(la, lo, 14), S = tileM(lat, 14); document.fonts && document.fonts.load('16px VT323', '\u0142').catch(() => { }); const pr = (p, m) => { this.p = Math.max(this.p, p); if (m) this.msg = m; };
+    try { const pkg = await this.fetchPlace(lat, lon, pr); pkg.name = ''; pkg.ex = [(b[0] - a[0]) * S, (b[1] - a[1]) * S]; pkg.cap = UI.touch ? 14000 : 24000; const w = await buildJob('world', pkg, (p, m) => pr(.4 + p * .58, m)); if (!w.meta) throw new Error('No town'); w.kG = w.ground; w.kN = w.nrm; this.town = w; this.name = w.meta.name; this.key = lat + ',' + lon + ',' + w.targets.length; this.p = 1; this.set('ready'); Sky.auto(lat, lon); }
+    catch (e) { console.warn('Real map:', e && e.message || e); this.set('off', 'net'); }
+  },
+  // the town moves in while the title is showing; menus and missions switch to it together
+  tick(dt) {
+    if (!this.ready) return; const here = W === this.town;
+    if (this.then) { this.ta += dt; UI.loadP = Math.max(UI.loadP, this.st === 'asking' ? Math.min(.3, this.ta * .03) : this.p); UI.loadMsg = this.st === 'asking' ? 'Finding you' : this.ta > 12 ? 'Still loading. Tap to start at the North Pole' : this.msg; const f = this.then; if (this.st === 'ready') { this.then = null; if (this.flown) this.arrive(f); else Cut.start(() => this.arrive(f)); } else if (this.st === 'loading' && !this.flown) { this.then = null; Cut.start(() => this.arrive(f)); } else if (this.st === 'off' || this.st === 'asking' && this.ta > 10) this.skip(); return; }
+    if (this.st === 'ready' && !here && G.state === 'title' && UI.cur === 'title' && !G.closing) { const at = UI.attract; wipe(() => { swapWorld(this.town); toTitle(); UI.attract = at; UI.show('title'); UI.note('Tonight you are flying over ' + this.name); }); }
+  },
+  skip() { const f = this.then; if (!f) return; this.then = null; if (this.st === 'off' && this.why === 'net') UI.note('Could not load your town, so tonight starts at the North Pole'); f(); },
+  hold(f) { UI.show(null); G.state = 'load'; UI.loadShown = UI.lt0 = UI.loadP = 0; UI.logo = null; this.ta = 0; this.then = f; },
+  launch(f) { // every way into the air goes through here
+    if (G.closing) return; if (this.st === 'asking') return wipe(() => this.hold(f)); if (!this.flown && (this.st === 'loading' || this.st === 'ready')) return wipe(() => { if (W.meta) swapWorld(this.base); Cut.start(() => this.arrive(f)); }); wipe(f);
+  },
+  arrive(f) { this.flown = true; if (this.st === 'loading') return this.hold(f); if (this.st === 'ready') { if (W !== this.town) swapWorld(this.town); if (this.base) { this.base = null; this.town.kG = this.town.kN = null; } } else UI.note('Could not load your town, so tonight starts at the North Pole'); f(); },
+  // ----- street names
+  index(l) { const g = this.sg = new Map(), sp = this.sp = new Map(), add = (m, k, v) => { const a = m.get(k); a ? a.push(v) : m.set(k, [v]); }; for (const [n, p] of l) { let run = 60; for (let i = 0; i + 1 < p.length; i++) { const a = p[i], b = p[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 1) continue; const e = [n, a[0], a[1], b[0], b[1]], ks = new Set(); for (let s = 0; s <= L; s += 40) ks.add(Math.floor((a[0] + (b[0] - a[0]) * s / L) / 96) * 4096 + Math.floor((a[1] + (b[1] - a[1]) * s / L) / 96)); ks.add(Math.floor(b[0] / 96) * 4096 + Math.floor(b[1] / 96)); for (const k of ks) add(g, k, e); while (run < L) { const x = a[0] + (b[0] - a[0]) * run / L - (b[1] - a[1]) / L * 7, z = a[1] + (b[1] - a[1]) * run / L + (b[0] - a[0]) / L * 7; add(sp, Math.floor(x / 192) * 4096 + Math.floor(z / 192), [n, x, z]); run += 190; } run -= L; } } },
+  street(x, z) { x = wd(x); z = wd(z); let b = null, bd = 46; const i = Math.floor(x / 96), j = Math.floor(z / 96); for (let a = -1; a <= 1; a++) for (let c = -1; c <= 1; c++) for (const e of this.sg.get((i + a) * 4096 + j + c) || []) { const dx = e[3] - e[1], dz = e[4] - e[2], t = sat(((x - e[1]) * dx + (z - e[2]) * dz) / (dx * dx + dz * dz)), d = Math.hypot(x - e[1] - dx * t, z - e[2] - dz * t) - (e[0] === this.sn ? 12 : 0); if (d < bd) { bd = d; b = e[0]; } } return this.sn = b; },
   async grab(url, kind) { for (let k = 0; ; k++) { try { const r = await fetch(url, { signal: this.abort.signal }); if (r.status === 404 || r.status === 204) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return await r[kind](); } catch (e) { if (k >= 2 || this.abort.signal.aborted) throw e; await new Promise(q => setTimeout(q, 500 * (k + 1))); } } },
   async pool(jobs, n, tick) { let i = 0, d = 0; const out = new Array(jobs.length); await Promise.all(Array.from({ length: n }, async () => { while (i < jobs.length) { const k = i++; out[k] = await jobs[k](); tick(++d / jobs.length); } })); return out; },
   async fetchPlace(lat, lon, pr) {
@@ -29,15 +45,6 @@ const Home = {
     const n = 440, st = 28.4, lo = -(n - 1) * st / 2, d = new Float32Array(n * n); if (hits) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const u = clamp((ex - x0 + (lo + i * st) / ES) * 256 - .5, 0, cw - 1.001), v = clamp((ey - y0 + (lo + j * st) / ES) * 256 - .5, 0, ch - 1.001), a = u | 0, b = v | 0, p = u - a, q = v - b, o = b * cw + a; d[j * n + i] = lerp(lerp(H[o], H[o + 1], p), lerp(H[o + cw], H[o + cw + 1], p), q); }
     if (!tiles.length) throw new Error('No map tiles'); return { lat, lon, z: Z, tiles, elev: { n, lo, st, d }, flat: !hits };
   },
-  async go(lat, lon, name) {
-    if (this.busy) return; this.busy = true; lat = clamp(Math.round(lat * 200) / 200, -80, 80); lon = Math.round(lon * 200) / 200; this.abort = new AbortController(); this.say(''); document.fonts && document.fonts.load('16px VT323', 'ł').catch(() => { }); UI.show(null); G.state = 'load'; UI.loadP = UI.loadShown = UI.lt0 = 0; UI.logo = null; UI.loadMsg = 'Finding ' + (name || 'your town'); const pr = (p, m) => { UI.loadP = Math.max(UI.loadP, p); if (m) UI.loadMsg = m; };
-    try { const pkg = await this.fetchPlace(lat, lon, pr); pkg.name = name; pkg.cap = UI.touch ? 14000 : 24000; const w = await buildJob('world', pkg, (p, m) => pr(.4 + p * .55, m)); pr(.97, 'Ready for takeoff'); await new Promise(r => setTimeout(r, 60)); swapWorld(w); this.cur = { lat, lon, name: w.meta.name }; SV.home = this.cur; save(); toTitle(); if (pkg.flat) UI.note('No hill data here, so the ground is flat'); else UI.note('Tonight you are flying over ' + w.meta.name); }
-    catch (e) { console.warn('Real map:', e && e.message || e); G.state = 'title'; toTitle(); UI.show('home'); this.say(this.offline()); }
-    this.busy = false; this.screen();
-  },
-  async leave() { if (this.busy || !W.meta) return; this.busy = true; UI.show(null); G.state = 'load'; UI.loadP = UI.loadShown = 0; UI.logo = null; UI.loadMsg = 'Flying back to Aldermoor'; try { const w = await buildJob('world', null, (p, m) => { UI.loadP = Math.max(UI.loadP, p * .95); UI.loadMsg = m; }); swapWorld(w); this.cur = null; } catch (e) { console.warn(e); } this.busy = false; toTitle(); },
-  forget() { delete SV.home; save(); this.screen(); UI.note('Forgotten'); },
-  screen() { const h = SV.home, a = $('#homeagain'); a.hidden = !h || !!(this.cur && this.cur.lat === h.lat); if (h) a.textContent = 'Fly over ' + h.name + ' again'; $('#homeforget').hidden = !h; $('#homeback').hidden = !W || !W.meta; }
 };
 // one build job in a worker, or on the page if workers are not allowed
 function buildJob(kind, arg, pr) {
@@ -46,9 +53,9 @@ function buildJob(kind, arg, pr) {
 }
 function swapWorld(w) { // replace the map under a running game, freeing everything the old one held
   clearRun(); R.newWorld(w); Col.g.clear(); Col.init(); AMB.cars = []; AMB.cloud = []; AMB.flights = []; AMB.init(); EN.init(); G.usedE = new Set(); UI.mi = null; UI.rb = null; UI.rt = undefined;
-  const real = w.meta, set = (a, b) => { a.length = 0; a.push(...JSON.parse(JSON.stringify(b))); }; set(PLACES, real ? real.places : BASE.PLACES); set(MISSIONS, BASE.MISSIONS); set(RUSH, BASE.RUSH); Object.assign(SPAWN, JSON.parse(JSON.stringify(BASESPAWN))); R.cl[3] = real ? 1 : 0; if (SV.cp) { SV.cp.done = []; SV.cp.fresh = 1; } save(); if (!real) return;
+  const real = w.meta, set = (a, b) => { a.length = 0; a.push(...JSON.parse(JSON.stringify(b))); }; set(PLACES, real ? real.places : BASE.PLACES); set(MISSIONS, BASE.MISSIONS); set(RUSH, BASE.RUSH); Object.assign(SPAWN, JSON.parse(JSON.stringify(BASESPAWN))); R.cl[3] = real ? 1 : 0; Home.sg = null; if (!real) return; Home.index(real.streets || []);
   const N = id => PL(id).name, at = (id, y, k = 1.6) => { const p = PL(id); let best = null, bs = -1e9; for (let i = 0; i < 12; i++) { const a = i / 12 * TAU, x = p.x + Math.sin(a) * p.r * k, z = p.z - Math.cos(a) * p.r * k; let s = -Math.hypot(x, z) * .02 - Math.abs(heightAt(x, z) - heightAt(p.x, p.z)) - (surfaceAt(x, z) < 1 ? 0 : 0); for (const f of [.3, .6]) s -= Math.max(0, heightAt(lerp(x, p.x, f), lerp(z, p.z, f)) - heightAt(p.x, p.z) - 60); s += Math.sin(a) > 0 ? .1 : 0; if (s > bs) { bs = s; best = [x, z]; } } return [best[0], y, best[1], Math.atan2(p.x - best[0], -(p.z - best[1]))]; }, M = MISSIONS;
-  M[0].place = N('capital'); M[0].brief = `The power is out across ${N('capital')}. Drop presents down the marked chimneys and bring the lights back on.`; M[0].spawn = at('capital', 150);
+  M[0].place = N('capital'); M[0].pick = [['capital', 'chimney', 6]]; M[0].brief = real.home ? `The power is out across ${N('capital')}. Bring the lights back on, and save a present for your own house.` : `The power is out across ${N('capital')}. Drop presents down the marked chimneys and bring the lights back on.`; M[0].spawn = at('capital', 150);
   M[1].place = N('port'); M[1].spawn = at('port', 165); if (!real.ships) { M[1].name = 'The Evacuation'; M[1].brief = `Trains are carrying families out past ${N('port')}. Searchlights sweep the streets, so stay out of the beams.`; M[1].pick = [['port', 'chimney', 4], ['port', 'rooftop', 2], ['port', 'shelter', 1], ['train', 'train', 2]]; }
   M[2].place = N('v2') + ' and ' + N('v6'); M[2].spawn = at('v2', 190, 2.6); M[3].name = 'Silent Night'; M[3].place = 'Outside ' + N('v5'); M[3].brief = 'A blizzard has buried the edge of town. Find the cabins by their chimney smoke.'; M[3].spawn = at('v5', 230, 2.6); M[4].spawn = at('nml', 180, 1.4); M[5].place = N('star'); M[5].brief = `One district left and the sky is getting lighter. Everything they have is between you and ${N('star')}.`; M[5].spawn = at('star', 220, 1.7);
   for (const [i, id, n] of [[0, 'capital', N('capital') + ' Dash'], [1, 'v1', 'Village Circuit'], [2, 'star', 'Race to ' + N('star')]]) { const r = RUSH[i]; r.name = n; r.spawn = at(id, 150); const q = route(r.place, r.type, r.n, r.spawn, rngOf(40 + i), new Set(), 200, 520); r.n = q.length; let l = 0, c = r.spawn; for (const t of q) { l += Math.hypot(t.x - c[0], t.z - c[2]); c = [t.x, 0, t.z]; } const s = l / 58 + q.length * 6; r.par = [1.25, 1.6, 2.1].map(k => Math.ceil(s * k / 5) * 5); }
@@ -57,3 +64,4 @@ function swapWorld(w) { // replace the map under a running game, freeing everyth
 R.newWorld = w => {
   for (const k of ['height', 'nrm', 'ground', 'glow', 'hmax']) if (R.tex[k]) { gl.deleteTexture(R.tex[k]); R.tex[k] = null; } for (const k in R.inst) for (const b of [R.inst[k].near, R.inst[k].far, R.inst[k].sh]) if (b) b.free(); R.inst = {}; for (const m of [R.mesh.cables]) if (m) { gl.deleteBuffer(m.vb); gl.deleteBuffer(m.ib); gl.deleteVertexArray(m.vao); } gl.deleteBuffer(R.cols.b); gl.deleteVertexArray(R.cols.v); W = w; R.loadWorld(); R.cull.key = null;
 };
+const wkey = () => W && W.meta ? Home.key : 'pole', cpOK = () => !!(SV.cp && !SV.cp.fresh && SV.cp.w === wkey()); // a checkpoint only counts in the world it was made in
